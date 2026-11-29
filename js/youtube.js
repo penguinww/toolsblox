@@ -7,6 +7,7 @@
   'use strict';
 
   const BACKEND_STORAGE_KEY = 'toolsblox_yt_backend_url';
+  const DEFAULT_CLOUD_BACKEND = 'https://toolsblox.onrender.com';
 
   const FORMATS = [
     {
@@ -83,6 +84,28 @@
     return match ? match[1] : null;
   }
 
+  function parseFilenameFromDisposition(header, fallback) {
+    if (!header) return fallback;
+    const m = header.match(/filename="?([^";\n]+)"?/i);
+    return m && m[1] ? m[1] : fallback;
+  }
+
+  function friendlyServerError(code, fallbackMessage) {
+    if (code === 'YOUTUBE_BLOCKED') {
+      return 'YouTube blocked this download from the server — try another video or try again later.';
+    }
+    if (code === 'VIDEO_UNAVAILABLE') {
+      return 'This YouTube video is unavailable, private, or region-restricted.';
+    }
+    if (code === 'CAPTIONS_UNAVAILABLE') {
+      return 'No English captions were found for this video.';
+    }
+    if (code === 'YT_DLP_MISSING') {
+      return 'The media server does not have yt-dlp installed.';
+    }
+    return fallbackMessage || 'Download failed on the media server — try another format or try again later.';
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     const TB = window.ToolsBlox;
     if (!TB) return;
@@ -132,37 +155,68 @@
       selectedFormat: 'mp4-1080',
       backendOnline: false,
       ytDlpAvailable: false,
-      backendBase: localStorage.getItem(BACKEND_STORAGE_KEY) || ''
+      downloading: false,
+      backendBase: localStorage.getItem(BACKEND_STORAGE_KEY) || '',
+      resolvedApiBase: ''
     };
 
     if (backendInput) backendInput.value = state.backendBase;
 
-    function getApiBase() {
-      if (state.backendBase) return state.backendBase.replace(/\/$/, '');
-      if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
-        return window.location.origin;
+    function getCandidateBases() {
+      const candidates = [];
+      if (state.backendBase) {
+        candidates.push(state.backendBase.replace(/\/$/, ''));
+        return candidates;
       }
-      return '';
+      if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+        candidates.push(window.location.origin);
+      }
+      if (window.location.origin !== DEFAULT_CLOUD_BACKEND) {
+        candidates.push(DEFAULT_CLOUD_BACKEND);
+      }
+      return candidates;
+    }
+
+    function getApiBase() {
+      if (state.resolvedApiBase) return state.resolvedApiBase;
+      const list = getCandidateBases();
+      return list[0] || '';
+    }
+
+    async function probeSingleBase(base, timeoutMs) {
+      const res = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok) throw new Error('offline');
+      const info = await res.json();
+      if (!info || !info.ok) throw new Error('invalid health payload');
+      return info;
     }
 
     async function probeBackend() {
-      const base = getApiBase();
-      if (!base) {
+      const candidates = getCandidateBases();
+      if (!candidates.length) {
+        state.resolvedApiBase = '';
         updateEngineBadge(false, false);
         return;
       }
-      try {
-        const res = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(1800) });
-        if (!res.ok) throw new Error('offline');
-        const info = await res.json();
-        state.backendOnline = Boolean(info.ok);
-        state.ytDlpAvailable = Boolean(info.ytDlp);
-        updateEngineBadge(state.backendOnline, state.ytDlpAvailable);
-      } catch {
-        state.backendOnline = false;
-        state.ytDlpAvailable = false;
-        updateEngineBadge(false, false);
+
+      for (const base of candidates) {
+        const isRemoteCloud = base === DEFAULT_CLOUD_BACKEND && window.location.origin !== DEFAULT_CLOUD_BACKEND;
+        try {
+          const info = await probeSingleBase(base, isRemoteCloud ? 8000 : 2500);
+          state.resolvedApiBase = base;
+          state.backendOnline = Boolean(info.ok);
+          state.ytDlpAvailable = Boolean(info.ytDlp);
+          updateEngineBadge(state.backendOnline, state.ytDlpAvailable);
+          return;
+        } catch {
+          // Try next candidate
+        }
       }
+
+      state.resolvedApiBase = '';
+      state.backendOnline = false;
+      state.ytDlpAvailable = false;
+      updateEngineBadge(false, false);
     }
 
     function updateEngineBadge(online, hasYtDlp) {
@@ -210,7 +264,7 @@
 
     function updateActionLabels() {
       const fmt = FORMATS.find((f) => f.id === state.selectedFormat) || FORMATS[0];
-      if (downloadPrimaryBtn) {
+      if (downloadPrimaryBtn && !state.downloading) {
         if (fmt.ext === 'mp4') {
           downloadPrimaryBtn.textContent = `Download ${fmt.label.split('·')[1].trim()} to Gallery`;
         } else if (fmt.ext === 'mp3') {
@@ -266,7 +320,6 @@
     }
 
     async function fetchMetadata(videoId, canonicalUrl) {
-      // 1. Try local/custom backend first for duration + stream list
       const base = getApiBase();
       if (state.backendOnline && base) {
         try {
@@ -288,7 +341,6 @@
         }
       }
 
-      // 2. Public YouTube oEmbed endpoint
       try {
         const res = await fetch(
           `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`,
@@ -385,51 +437,107 @@
       );
     }
 
+    function setDownloadBusy(busy, label) {
+      state.downloading = busy;
+      if (downloadPrimaryBtn) {
+        downloadPrimaryBtn.disabled = busy;
+        if (busy && label) {
+          downloadPrimaryBtn.textContent = label;
+        } else if (!busy) {
+          updateActionLabels();
+        }
+      }
+      if (tickerEl) {
+        if (busy) {
+          tickerEl.classList.add('active');
+          const barEl = tickerEl.querySelector('.progress-ticks-bar');
+          const msgEl = tickerEl.querySelector('.progress-ticks-msg');
+          if (barEl) barEl.textContent = '[▓▓▓▓▓░░░░░░░] LIVE';
+          if (msgEl) msgEl.textContent = label || 'FETCHING VIDEO STREAM FROM MEDIA ENGINE...';
+        } else {
+          tickerEl.classList.remove('active');
+        }
+      }
+    }
+
     async function handlePrimaryDownload() {
+      if (state.downloading) return;
       if (!state.videoId) {
         TB.toast('Paste and inspect a YouTube link first.', 'err');
         return;
       }
       const fmt = FORMATS.find((f) => f.id === state.selectedFormat) || FORMATS[0];
-      const safeName = (state.title || state.videoId)
-        .replace(/[^a-zA-Z0-9-_ ]/g, '')
-        .trim()
-        .slice(0, 52)
-        .replace(/\s+/g, '_') || state.videoId;
+      const safeName =
+        (state.title || state.videoId)
+          .replace(/[^a-zA-Z0-9-_ ]/g, '')
+          .trim()
+          .slice(0, 52)
+          .replace(/\s+/g, '_') || state.videoId;
 
-      // Real server-backed gallery video/audio download
+      // Real server-backed gallery video/audio/SRT download
       if (state.backendOnline && state.ytDlpAvailable) {
         const base = getApiBase();
         const dlUrl = `${base}/api/yt/download?v=${encodeURIComponent(state.videoId)}&format=${encodeURIComponent(fmt.id)}&filename=${encodeURIComponent(safeName)}`;
 
-        TB.toast(`Preparing ${fmt.label} for device gallery...`, 'ok', 3500);
+        setDownloadBusy(true, `Downloading ${fmt.label.split('·')[1].trim()}...`);
 
-        // If on mobile with File Web Share support, allow saving directly to Photos/Gallery
-        const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-        if (isMobile && navigator.canShare) {
-          try {
-            const resp = await fetch(dlUrl);
-            if (!resp.ok) throw new Error('Stream error');
-            const blob = await resp.blob();
-            const file = new File([blob], `${safeName}.${fmt.ext}`, { type: blob.type || 'video/mp4' });
-            if (navigator.canShare({ files: [file] })) {
-              await navigator.share({ files: [file], title: state.title });
-              TB.recordTelemetry({ assetsInspected: 1 });
-              TB.toast('Shared to device Gallery / Photos!', 'ok');
-              return;
+        try {
+          const resp = await fetch(dlUrl);
+          const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+
+          if (!resp.ok || ctype.includes('application/json')) {
+            let errData = null;
+            try {
+              errData = await resp.json();
+            } catch {
+              errData = null;
             }
-          } catch {
-            // Fallback to direct file download below
+            const msg = friendlyServerError(errData && errData.error, errData && errData.message);
+            TB.toast(msg, 'err', 5500);
+            return;
           }
-        }
 
-        const a = document.createElement('a');
-        a.href = dlUrl;
-        a.download = `${safeName}.${fmt.ext}`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        TB.recordTelemetry({ assetsInspected: 1 });
+          const blob = await resp.blob();
+          if (!blob || blob.size === 0) {
+            TB.toast('Server returned a 0-byte file — YouTube may have blocked this download. Try another video.', 'err', 5500);
+            return;
+          }
+
+          const finalFilename = parseFilenameFromDisposition(
+            resp.headers.get('content-disposition'),
+            `${safeName}.${fmt.ext}`
+          );
+
+          // On mobile with Web Share file support, offer direct Save to Gallery / Photos
+          const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+          if (isMobile && navigator.canShare) {
+            try {
+              const file = new File([blob], finalFilename, { type: blob.type || 'video/mp4' });
+              if (navigator.canShare({ files: [file] })) {
+                await navigator.share({ files: [file], title: state.title });
+                TB.recordTelemetry({ assetsInspected: 1 });
+                TB.toast(`Saved to Gallery: ${finalFilename} (${TB.formatBytes(blob.size)})`, 'ok', 4000);
+                return;
+              }
+            } catch (shareErr) {
+              if (shareErr && shareErr.name === 'AbortError') {
+                // User dismissed share sheet; fall through to standard file download
+              }
+            }
+          }
+
+          TB.downloadBlob(blob, finalFilename);
+          TB.recordTelemetry({ assetsInspected: 1 });
+          TB.toast(`Downloaded ${finalFilename} (${TB.formatBytes(blob.size)})`, 'ok', 4000);
+        } catch (err) {
+          TB.toast(
+            'Could not reach the media server (it may be waking up or blocked). Please try again in a few seconds.',
+            'err',
+            5500
+          );
+        } finally {
+          setDownloadBusy(false);
+        }
         return;
       }
 
@@ -467,7 +575,6 @@
         TB.recordTelemetry({ assetsInspected: 1 });
         TB.toast(`Saved thumbnail to gallery: ${filename}`, 'ok');
       } catch {
-        // Fallback: open direct high-res image in new tab so user can long-press Save to Photos
         window.open(imgUrl, '_blank', 'noopener');
         TB.toast('Opened HD thumbnail in new tab — Save Image to Gallery.', 'ok');
       }
@@ -561,6 +668,7 @@
     if (backendSaveBtn && backendInput) {
       backendSaveBtn.addEventListener('click', () => {
         state.backendBase = backendInput.value.trim();
+        state.resolvedApiBase = '';
         if (state.backendBase) {
           localStorage.setItem(BACKEND_STORAGE_KEY, state.backendBase);
         } else {
@@ -571,7 +679,6 @@
       });
     }
 
-    // Sample presets
     document.querySelectorAll('[data-yt-sample]').forEach((btn) => {
       btn.addEventListener('click', () => {
         urlInput.value = btn.dataset.ytSample;
