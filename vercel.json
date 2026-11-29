@@ -1,0 +1,26 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "cleanUrls": false,
+  "functions": {
+    "api/yt/*.js": {
+      "maxDuration": 60
+    },
+    "api/roblox/*.js": {
+      "maxDuration": 15
+    },
+    "api/health.js": {
+      "maxDuration": 15
+    }
+  },
+  "headers": [
+    {
+      "source": "/api/(.*)",
+      "headers": [
+        { "key": "Access-Control-Allow-Origin", "value": "*" },
+        { "key": "Access-Control-Allow-Methods", "value": "GET, OPTIONS" },
+        { "key": "Access-Control-Allow-Headers", "value": "Content-Type" },
+        { "key": "Access-Control-Expose-Headers", "value": "Content-Disposition, Content-Length, X-ToolsBlox-Client, X-ToolsBlox-Format, X-ToolsBlox-Runtime" }
+      ]
+    }
+  ]
+}

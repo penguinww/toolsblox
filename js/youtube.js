@@ -576,7 +576,7 @@
       // Real server-backed gallery video/audio/SRT download
       if (state.backendOnline && state.ytDlpAvailable) {
         const base = getApiBase();
-        const dlUrl = `${base}/api/yt/download?v=${encodeURIComponent(state.videoId)}&format=${encodeURIComponent(fmt.id)}&filename=${encodeURIComponent(safeName)}`;
+        const dlUrl = `${base}/api/yt/download?v=${encodeURIComponent(state.videoId)}&format=${encodeURIComponent(fmt.id)}&filename=${encodeURIComponent(safeName)}&mode=json`;
         const controller = new AbortController();
         state.abortController = controller;
 
@@ -591,13 +591,30 @@
           const ctype = (resp.headers.get('content-type') || '').toLowerCase();
 
           if (!resp.ok || ctype.includes('application/json')) {
-            let errData = null;
+            let payload = null;
             try {
-              errData = await resp.json();
+              payload = await resp.json();
             } catch {
-              errData = null;
+              payload = null;
             }
-            const msg = friendlyServerError(errData && errData.error, errData && errData.message);
+
+            // Vercel serverless redirect handoff for large HD videos (>3.8MB)
+            if (resp.ok && payload && payload.ok && payload.mode === 'redirect' && payload.downloadUrl) {
+              const redirectFilename = payload.filename || `${safeName}.${fmt.ext}`;
+              updateDownloadLoader('streaming', 'OPENING DIRECT STREAM...', `Starting download for ${redirectFilename}...`);
+              const a = document.createElement('a');
+              a.href = payload.downloadUrl;
+              a.download = redirectFilename;
+              a.rel = 'noopener';
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              TB.recordTelemetry({ assetsInspected: 1 });
+              TB.toast(`Download started: ${redirectFilename}`, 'ok', 4000);
+              return;
+            }
+
+            const msg = friendlyServerError(payload && payload.error, payload && payload.message);
             TB.toast(msg, 'err', 5500);
             return;
           }
