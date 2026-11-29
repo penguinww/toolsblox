@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+
+# Prevent crawl budget waste on query-string deep-link states
+Disallow: /*?*
+
+Sitemap: https://toolsblox.app/sitemap.xml
