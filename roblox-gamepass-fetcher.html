@@ -40,15 +40,14 @@
           </svg>
         </span>
         <span>ToolsBlox</span>
-        <span class="brand-version">v2.4</span>
       </a>
 
       <nav id="primary-nav" class="nav-links" aria-label="Primary navigation">
-        <a class="nav-link" href="index.html"><span class="nav-index">01</span> Directory</a>
-        <a class="nav-link" href="youtube-downloader.html"><span class="nav-index">02</span> YouTube</a>
-        <a class="nav-link" href="instagram-downloader.html"><span class="nav-index">03</span> Instagram</a>
-        <a class="nav-link active" href="roblox-gamepass-fetcher.html"><span class="nav-index">04</span> Roblox</a>
-        <a class="nav-link" href="creator-suite.html"><span class="nav-index">05</span> Creator Suite</a>
+        <a class="nav-link" href="index.html">Tools</a>
+        <a class="nav-link" href="youtube-downloader.html">YouTube</a>
+        <a class="nav-link" href="instagram-downloader.html">Instagram</a>
+        <a class="nav-link active" href="roblox-gamepass-fetcher.html">Roblox</a>
+        <a class="nav-link" href="creator-suite.html">Creator Suite</a>
       </nav>
 
       <div class="header-actions">
@@ -56,7 +55,7 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
           </svg>
-          <span class="cmd-trigger-text">Quick Switch</span>
+          <span class="cmd-trigger-text">Search</span>
           <kbd class="kbd">⌘K</kbd>
         </button>
         <button type="button" id="mobile-menu-btn" class="mobile-menu-btn" aria-label="Toggle menu" aria-expanded="false">
@@ -72,37 +71,33 @@
     <div class="container">
       <section class="page-header">
         <div>
-          <div class="eyebrow">
-            <span class="eyebrow-index">04 · GAMING &amp; DEV</span>
-            <span>ROBLOX GAMEPASS &amp; UNIVERSE INSPECTOR</span>
-          </div>
           <h1 class="page-title">Roblox GamePass Fetcher</h1>
           <p class="page-subtitle">
-            Query public RoProxy endpoints by Roblox User ID or Universe ID to inspect GamePass icons, Robux prices, 70% developer net payouts, and copy ready-to-paste Luau <code class="mono">MarketplaceService</code> snippets.
+            Look up any Roblox User ID or Universe ID to view GamePasses, Robux net payouts, and copy Lua MarketplaceService code.
           </p>
         </div>
         <div class="page-header-meta">
           <span id="rbx-source-badge" class="badge"><span class="status-dot"></span>READY</span>
-          <button type="button" id="btn-rbx-share" class="btn btn-sm btn-mono">Share Result (?universeId=...)</button>
+          <button type="button" id="btn-rbx-share" class="btn btn-sm">Share</button>
         </div>
       </section>
 
       <!-- Query Input Bar -->
       <section aria-label="Roblox ID lookup">
         <div class="input-bar">
-          <select id="rbx-mode" class="field-select mono" style="width:auto;min-width:155px;height:40px;" aria-label="Lookup mode">
+          <select id="rbx-mode" class="field-select mono" style="width:auto;min-width:140px;height:42px;" aria-label="Lookup mode">
             <option value="universe">Universe ID</option>
-            <option value="user">Roblox User ID</option>
+            <option value="user">User ID</option>
           </select>
-          <button type="button" id="btn-rbx-paste" class="btn btn-mono">📋 Paste ID</button>
+          <button type="button" id="btn-rbx-paste" class="btn">📋 Paste</button>
           <input
             id="rbx-id-input"
             class="input-mono"
             type="text"
-            placeholder="Enter Roblox Universe ID (e.g. 383310974) or User ID (e.g. 156)..."
+            placeholder="Enter Universe ID (383310974) or User ID (156)..."
             autocomplete="off"
           />
-          <button type="button" id="btn-rbx-fetch" class="btn btn-primary">Fetch GamePasses</button>
+          <button type="button" id="btn-rbx-fetch" class="btn btn-primary">Fetch</button>
         </div>
 
         <div class="preset-row">

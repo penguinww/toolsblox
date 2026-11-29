@@ -53,15 +53,14 @@
           </svg>
         </span>
         <span>ToolsBlox</span>
-        <span class="brand-version">v2.4</span>
       </a>
 
       <nav id="primary-nav" class="nav-links" aria-label="Primary navigation">
-        <a class="nav-link" href="index.html"><span class="nav-index">01</span> Directory</a>
-        <a class="nav-link active" href="youtube-downloader.html"><span class="nav-index">02</span> YouTube</a>
-        <a class="nav-link" href="instagram-downloader.html"><span class="nav-index">03</span> Instagram</a>
-        <a class="nav-link" href="roblox-gamepass-fetcher.html"><span class="nav-index">04</span> Roblox</a>
-        <a class="nav-link" href="creator-suite.html"><span class="nav-index">05</span> Creator Suite</a>
+        <a class="nav-link" href="index.html">Tools</a>
+        <a class="nav-link active" href="youtube-downloader.html">YouTube</a>
+        <a class="nav-link" href="instagram-downloader.html">Instagram</a>
+        <a class="nav-link" href="roblox-gamepass-fetcher.html">Roblox</a>
+        <a class="nav-link" href="creator-suite.html">Creator Suite</a>
       </nav>
 
       <div class="header-actions">
@@ -69,7 +68,7 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
           </svg>
-          <span class="cmd-trigger-text">Quick Switch</span>
+          <span class="cmd-trigger-text">Search</span>
           <kbd class="kbd">⌘K</kbd>
         </button>
         <button type="button" id="mobile-menu-btn" class="mobile-menu-btn" aria-label="Toggle menu" aria-expanded="false">
@@ -85,113 +84,89 @@
     <div class="container">
       <section class="page-header">
         <div>
-          <div class="eyebrow">
-            <span class="eyebrow-index">02 · MEDIA</span>
-            <span>YOUTUBE VIDEO DOWNLOADER &amp; THUMBNAIL INSPECTOR</span>
-          </div>
-          <h1 class="page-title">YouTube Gallery Downloader</h1>
+          <h1 class="page-title">YouTube Downloader</h1>
           <p class="page-subtitle">
-            Paste any YouTube or Shorts link to extract Video ID, inspect HD thumbnails (<code class="mono">maxresdefault</code>, <code class="mono">hqdefault</code>), select MP4 1080p/4K, MP3 320kbps, or SRT captions, and save directly to your device gallery.
+            Paste a YouTube or Shorts link to download video to your gallery, extract MP3 audio, or save HD thumbnails.
           </p>
         </div>
         <div class="page-header-meta">
           <span id="yt-engine-badge" class="badge"><span class="status-dot"></span>CHECKING MEDIA ENGINE...</span>
-          <button type="button" id="btn-yt-share" class="btn btn-sm btn-mono">Share Result (?v=...)</button>
+          <button type="button" id="btn-yt-share" class="btn btn-sm">Share</button>
         </div>
       </section>
 
-      <!-- Zero-Friction Link Input Bar -->
+      <!-- Clean Link Input Bar -->
       <section aria-label="YouTube URL input">
         <div class="input-bar">
-          <button type="button" id="btn-yt-paste" class="btn btn-mono" title="Auto-read link from clipboard">📋 Paste Link</button>
+          <button type="button" id="btn-yt-paste" class="btn" title="Paste link from clipboard">📋 Paste</button>
           <input
             id="yt-url-input"
             class="input-mono"
             type="url"
-            placeholder="https://www.youtube.com/watch?v=... or https://youtu.be/... or Shorts link"
+            placeholder="Paste YouTube or Shorts URL..."
             autocomplete="off"
           />
-          <button type="button" id="btn-yt-inspect" class="btn btn-primary">Parse &amp; Prepare Video</button>
+          <button type="button" id="btn-yt-inspect" class="btn btn-primary">Fetch Video</button>
         </div>
 
         <div class="preset-row">
-          <span class="preset-label">Try sample links:</span>
+          <span class="preset-label">Try:</span>
           <button type="button" class="preset-chip" data-yt-sample="https://www.youtube.com/watch?v=aqz-KE-bpKQ">Big Buck Bunny (4K 60fps)</button>
-          <button type="button" class="preset-chip" data-yt-sample="https://youtu.be/LXb3EKWsInQ">Costa Rica 4K HDR</button>
-          <button type="button" class="preset-chip" data-yt-sample="https://www.youtube.com/shorts/dQw4w9WgXcQ">YouTube Shorts Example</button>
+          <button type="button" class="preset-chip" data-yt-sample="https://youtu.be/LXb3EKWsInQ">Costa Rica 4K</button>
+          <button type="button" class="preset-chip" data-yt-sample="https://www.youtube.com/shorts/dQw4w9WgXcQ">Shorts Sample</button>
         </div>
 
         <div id="yt-progress" class="progress-ticker" role="status">
           <span class="progress-ticks-bar">[░░░░░░░░░░░░]   0%</span>
-          <span class="progress-ticks-msg">INITIALIZING PARSER...</span>
+          <span class="progress-ticks-msg">PARSING LINK...</span>
         </div>
       </section>
 
-      <!-- Empty Initial State -->
-      <section id="yt-empty" class="panel" style="margin-top:22px;">
-        <div class="panel-body" style="padding:36px 24px;text-align:center;">
-          <p class="mono" style="margin:0 0 8px;font-size:0.78rem;color:var(--accent-vermilion);letter-spacing:0.08em;">AWAITING YOUTUBE URL</p>
-          <h2 style="margin:0 0 8px;font-size:1.25rem;letter-spacing:-0.02em;">Paste a YouTube video link above to save to your gallery</h2>
-          <p style="margin:0 auto;max-width:520px;font-size:0.88rem;color:var(--ink-secondary);">
-            Supports <code class="mono">youtube.com/watch?v=</code>, <code class="mono">youtu.be/</code>, <code class="mono">youtube.com/shorts/</code>, <code class="mono">youtube.com/live/</code>, or raw 11-character Video IDs.
-          </p>
-        </div>
+      <!-- Clean Empty State -->
+      <section id="yt-empty" style="margin-top:28px;text-align:center;padding:36px 20px;border:1px dashed var(--border-strong);border-radius:var(--radius-md);background:var(--bg-surface);">
+        <p style="margin:0;font-size:0.94rem;color:var(--ink-secondary);">
+          Paste any <code class="mono">youtube.com</code>, <code class="mono">youtu.be</code>, or Shorts link above to get started.
+        </p>
       </section>
 
-      <!-- Parsed Workspace -->
-      <section id="yt-results" style="display:none;margin-top:22px;">
+      <!-- Clean Focused Workspace -->
+      <section id="yt-results" style="display:none;margin-top:24px;">
         <div class="workspace-grid">
-          <!-- Left: Thumbnail Inspector & Video Metadata -->
+          <!-- Left: Video Preview Card -->
           <div class="stack">
             <article class="panel">
-              <div class="panel-header">
-                <h2 class="panel-title">Thumbnail &amp; Frame Inspector</h2>
-                <button type="button" id="btn-yt-download-thumb" class="btn btn-sm">Save Thumbnail to Gallery (.jpg)</button>
-              </div>
-              <div class="panel-body">
+              <div style="padding:14px 14px 0;">
                 <div class="yt-preview-stage">
-                  <img id="yt-preview-img" src="" alt="YouTube high-resolution thumbnail preview" />
+                  <img id="yt-preview-img" src="" alt="YouTube thumbnail preview" />
                   <div class="yt-preview-overlay">
-                    <span id="yt-res-pill" class="yt-res-pill">MAXRESDEFAULT · 1280×720</span>
+                    <span id="yt-res-pill" class="yt-res-pill">MAXRES · 1280×720</span>
                   </div>
                 </div>
-                <div id="yt-thumb-variants" class="thumb-variants"></div>
               </div>
-              <div class="meta-grid">
-                <div class="meta-cell" style="grid-column: span 2;">
-                  <span class="meta-k">VIDEO TITLE</span>
-                  <span id="yt-meta-title" class="meta-v">—</span>
+              <div class="yt-video-summary">
+                <h2 id="yt-meta-title" class="yt-video-title">—</h2>
+                <div class="yt-video-meta-line">
+                  <span id="yt-meta-channel">—</span>
+                  <span>·</span>
+                  <span id="yt-meta-duration" class="mono">—</span>
+                  <span>·</span>
+                  <span id="yt-meta-id" class="mono">—</span>
+                  <span id="yt-meta-type" style="display:none;"></span>
+                  <span id="yt-meta-ratio" style="display:none;"></span>
                 </div>
-                <div class="meta-cell">
-                  <span class="meta-k">CHANNEL</span>
-                  <span id="yt-meta-channel" class="meta-v">—</span>
-                </div>
-                <div class="meta-cell">
-                  <span class="meta-k">VIDEO ID</span>
-                  <span id="yt-meta-id" class="meta-v">—</span>
-                </div>
-                <div class="meta-cell">
-                  <span class="meta-k">STREAM TYPE</span>
-                  <span id="yt-meta-type" class="meta-v">—</span>
-                </div>
-                <div class="meta-cell">
-                  <span class="meta-k">DURATION</span>
-                  <span id="yt-meta-duration" class="meta-v">—</span>
-                </div>
-                <div class="meta-cell">
-                  <span class="meta-k">ASPECT RATIO</span>
-                  <span id="yt-meta-ratio" class="meta-v">—</span>
+                <div class="row-gap" style="margin-top:16px;">
+                  <button type="button" id="btn-yt-download-thumb" class="btn btn-sm">Save HD Thumbnail (.jpg)</button>
+                  <button type="button" id="btn-yt-export-json" class="btn btn-sm btn-ghost">Export JSON</button>
                 </div>
               </div>
             </article>
           </div>
 
-          <!-- Right: Format Selector & Save to Gallery Actions -->
+          <!-- Right: Format Picker & Download -->
           <div class="stack">
             <article class="panel">
               <div class="panel-header">
-                <h2 class="panel-title">Save Video to Gallery</h2>
-                <span class="badge badge-accent">MP4 · MP3 · SRT</span>
+                <h2 class="panel-title">Choose format</h2>
               </div>
               <div class="panel-body stack">
                 <div id="yt-format-list" class="format-list" role="radiogroup" aria-label="Select download format"></div>
@@ -204,9 +179,9 @@
                   <div class="dl-loader-top">
                     <span class="dl-loader-status">
                       <span class="tb-spinner" aria-hidden="true"></span>
-                      <span id="yt-dl-status-text">CONNECTING TO MEDIA SERVER...</span>
+                      <span id="yt-dl-status-text">CONNECTING TO SERVER...</span>
                     </span>
-                    <button type="button" id="btn-yt-cancel-download" class="btn btn-sm btn-mono" style="height:26px;padding:0 8px;font-size:0.7rem;">Cancel</button>
+                    <button type="button" id="btn-yt-cancel-download" class="btn btn-sm btn-mono" style="height:26px;padding:0 10px;font-size:0.72rem;">Cancel</button>
                   </div>
                   <div class="dl-loader-track">
                     <div id="yt-dl-bar" class="dl-loader-fill indeterminate"></div>
@@ -216,34 +191,37 @@
                     <span id="yt-dl-timer">00:00</span>
                   </div>
                 </div>
+              </div>
+            </article>
 
-                <div class="row-gap">
-                  <button type="button" id="btn-yt-export-json" class="btn btn-sm btn-mono" style="flex:1;">Export Metadata (.json)</button>
-                  <button type="button" id="btn-yt-copy-cli" class="btn btn-sm btn-mono" style="flex:1;">Copy yt-dlp Command</button>
+            <!-- Secondary options neatly tucked away -->
+            <details id="yt-cli-drawer" class="clean-disclosure">
+              <summary>More options (thumbnails, CLI &amp; server)</summary>
+              <div class="clean-disclosure-body stack">
+                <div>
+                  <div class="field-label"><span>Thumbnail sizes</span></div>
+                  <div id="yt-thumb-variants" class="thumb-variants"></div>
                 </div>
 
                 <div id="yt-gallery-note" class="gallery-callout"></div>
 
-                <details id="yt-cli-drawer" class="panel" style="background:var(--bg-canvas);">
-                  <summary style="padding:10px 14px;cursor:pointer;font-family:var(--font-mono);font-size:0.75rem;font-weight:500;">
-                    ADVANCED: TERMINAL COMMAND &amp; SELF-HOSTED ENGINE URL
-                  </summary>
-                  <div style="padding:0 14px 14px;" class="stack">
-                    <div>
-                      <div class="field-label"><span>READY-TO-RUN YT-DLP COMMAND</span></div>
-                      <pre id="yt-cli-cmd" class="code-block" style="padding:10px;font-size:0.74rem;white-space:pre-wrap;"></pre>
-                    </div>
-                    <div>
-                      <div class="field-label"><span>CUSTOM TOOLSBLOX MEDIA ENGINE URL (OPTIONAL)</span></div>
-                      <div class="row-gap">
-                        <input id="yt-backend-input" class="field-input mono" type="url" placeholder="http://localhost:8787" style="flex:1;" />
-                        <button type="button" id="btn-yt-save-backend" class="btn btn-sm">Connect</button>
-                      </div>
-                    </div>
+                <div>
+                  <div class="field-label">
+                    <span>yt-dlp command</span>
+                    <button type="button" id="btn-yt-copy-cli" class="btn btn-ghost btn-sm btn-mono" style="height:24px;padding:0 8px;">Copy</button>
                   </div>
-                </details>
+                  <pre id="yt-cli-cmd" class="code-block" style="padding:10px;font-size:0.72rem;white-space:pre-wrap;"></pre>
+                </div>
+
+                <div>
+                  <div class="field-label"><span>Custom Media Engine URL</span></div>
+                  <div class="row-gap">
+                    <input id="yt-backend-input" class="field-input mono" type="url" placeholder="https://toolsblox.onrender.com" style="flex:1;" />
+                    <button type="button" id="btn-yt-save-backend" class="btn btn-sm">Connect</button>
+                  </div>
+                </div>
               </div>
-            </article>
+            </details>
           </div>
         </div>
       </section>
@@ -254,21 +232,20 @@
     <div class="container">
       <div class="telemetry-bar" aria-label="Local session telemetry">
         <div class="telemetry-metrics">
-          <span class="telemetry-item"><span class="telemetry-dot"></span> TELEMETRY</span>
-          <span class="telemetry-item">ASSETS INSPECTED: <strong id="stat-assets">0</strong></span>
-          <span class="telemetry-item">BYTES COMPRESSED: <strong id="stat-bytes">0 B</strong></span>
-          <span class="telemetry-item">LINKS FORMATTED: <strong id="stat-links">0</strong></span>
-          <span class="telemetry-item">EST. TIME SAVED: <strong id="stat-time">0s</strong></span>
+          <span class="telemetry-item"><span class="telemetry-dot"></span> Assets: <strong id="stat-assets">0</strong></span>
+          <span class="telemetry-item">Compressed: <strong id="stat-bytes">0 B</strong></span>
+          <span class="telemetry-item">Links: <strong id="stat-links">0</strong></span>
+          <span class="telemetry-item">Time saved: <strong id="stat-time">0s</strong></span>
         </div>
-        <button type="button" id="btn-reset-telemetry" class="btn btn-ghost btn-sm btn-mono">Reset Stats</button>
+        <button type="button" id="btn-reset-telemetry" class="btn btn-ghost btn-sm btn-mono">Reset</button>
       </div>
       <div class="footer-bottom">
-        <span>ToolsBlox · YouTube Media &amp; Gallery Utility</span>
+        <span>ToolsBlox</span>
         <div class="footer-links">
-          <a href="index.html">All 12 Utilities</a>
-          <a href="instagram-downloader.html">Instagram Saver</a>
-          <a href="roblox-gamepass-fetcher.html">Roblox GamePass Fetcher</a>
-          <a href="creator-suite.html?tab=hook">YouTube Hook A/B Previewer</a>
+          <a href="index.html">All Tools</a>
+          <a href="instagram-downloader.html">Instagram</a>
+          <a href="roblox-gamepass-fetcher.html">Roblox</a>
+          <a href="creator-suite.html?tab=hook">Hook A/B</a>
         </div>
       </div>
     </div>

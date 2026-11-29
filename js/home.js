@@ -78,21 +78,19 @@
 
       gridEl.innerHTML = items
         .map((tool) => {
-          const spanClass = activeCategory === 'All' && !q && tool.span === 6 ? ' span-6' : '';
           const featuredClass = tool.featured ? ' featured' : '';
           return `
-            <a class="tool-card${spanClass}${featuredClass}" href="${tool.href}" data-tool-id="${tool.id}">
+            <a class="tool-card${featuredClass}" href="${tool.href}" data-tool-id="${tool.id}">
               <div>
                 <div class="tool-card-top">
-                  <span class="tool-num">${tool.num} / ${tool.category.toUpperCase()}</span>
-                  <span class="badge${tool.featured ? ' badge-accent' : ''}">${tool.badge}</span>
+                  <span class="tool-cat">${tool.category}</span>
+                  <kbd class="kbd" title="Press ${tool.shortcut} to open">${tool.shortcut}</kbd>
                 </div>
                 <h3>${TB.escapeHtml(tool.name)}</h3>
                 <p>${TB.escapeHtml(tool.description)}</p>
               </div>
               <div class="tool-card-foot">
-                <span class="tool-launch">OPEN UTILITY →</span>
-                <kbd class="kbd" title="Press ${tool.shortcut} to launch">${tool.shortcut}</kbd>
+                <span>Open tool →</span>
               </div>
             </a>`;
         })
