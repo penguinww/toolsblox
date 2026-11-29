@@ -200,6 +200,23 @@
                   Download 1080p Full HD to Gallery
                 </button>
 
+                <div id="yt-download-loader" class="dl-loader-box" role="status" aria-live="polite">
+                  <div class="dl-loader-top">
+                    <span class="dl-loader-status">
+                      <span class="tb-spinner" aria-hidden="true"></span>
+                      <span id="yt-dl-status-text">CONNECTING TO MEDIA SERVER...</span>
+                    </span>
+                    <button type="button" id="btn-yt-cancel-download" class="btn btn-sm btn-mono" style="height:26px;padding:0 8px;font-size:0.7rem;">Cancel</button>
+                  </div>
+                  <div class="dl-loader-track">
+                    <div id="yt-dl-bar" class="dl-loader-fill indeterminate"></div>
+                  </div>
+                  <div class="dl-loader-meta">
+                    <span id="yt-dl-subtext">Preparing stream — please keep this tab open.</span>
+                    <span id="yt-dl-timer">00:00</span>
+                  </div>
+                </div>
+
                 <div class="row-gap">
                   <button type="button" id="btn-yt-export-json" class="btn btn-sm btn-mono" style="flex:1;">Export Metadata (.json)</button>
                   <button type="button" id="btn-yt-copy-cli" class="btn btn-sm btn-mono" style="flex:1;">Copy yt-dlp Command</button>

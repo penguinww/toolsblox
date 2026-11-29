@@ -134,6 +134,12 @@
 
     const formatListEl = document.getElementById('yt-format-list');
     const downloadPrimaryBtn = document.getElementById('btn-yt-download-gallery');
+    const dlLoaderBox = document.getElementById('yt-download-loader');
+    const dlStatusText = document.getElementById('yt-dl-status-text');
+    const dlSubText = document.getElementById('yt-dl-subtext');
+    const dlTimerEl = document.getElementById('yt-dl-timer');
+    const dlBarEl = document.getElementById('yt-dl-bar');
+    const dlCancelBtn = document.getElementById('btn-yt-cancel-download');
     const downloadThumbBtn = document.getElementById('btn-yt-download-thumb');
     const exportJsonBtn = document.getElementById('btn-yt-export-json');
     const copyCliBtn = document.getElementById('btn-yt-copy-cli');
@@ -156,6 +162,11 @@
       backendOnline: false,
       ytDlpAvailable: false,
       downloading: false,
+      abortController: null,
+      timerHandle: null,
+      dlStartTs: 0,
+      dlPhase: 'connecting',
+      dlBytes: 0,
       backendBase: localStorage.getItem(BACKEND_STORAGE_KEY) || '',
       resolvedApiBase: ''
     };
@@ -192,6 +203,10 @@
     }
 
     async function probeBackend() {
+      if (engineBadge) {
+        engineBadge.className = 'badge';
+        engineBadge.innerHTML = '<span class="tb-spinner" style="width:10px;height:10px;border-width:1.5px;" aria-hidden="true"></span>CHECKING MEDIA ENGINE...';
+      }
       const candidates = getCandidateBases();
       if (!candidates.length) {
         state.resolvedApiBase = '';
@@ -437,27 +452,100 @@
       );
     }
 
-    function setDownloadBusy(busy, label) {
-      state.downloading = busy;
-      if (downloadPrimaryBtn) {
-        downloadPrimaryBtn.disabled = busy;
-        if (busy && label) {
-          downloadPrimaryBtn.textContent = label;
-        } else if (!busy) {
-          updateActionLabels();
-        }
+    function updateDownloadLoader(phase, statusLabel, subLabel, pct) {
+      state.dlPhase = phase;
+      if (dlStatusText && statusLabel) dlStatusText.textContent = statusLabel;
+      if (dlSubText && subLabel) dlSubText.textContent = subLabel;
+      if (downloadPrimaryBtn && statusLabel) {
+        downloadPrimaryBtn.innerHTML = `<span class="tb-spinner tb-spinner-light" aria-hidden="true"></span><span>${TB.escapeHtml(statusLabel)}</span>`;
       }
-      if (tickerEl) {
-        if (busy) {
-          tickerEl.classList.add('active');
-          const barEl = tickerEl.querySelector('.progress-ticks-bar');
-          const msgEl = tickerEl.querySelector('.progress-ticks-msg');
-          if (barEl) barEl.textContent = '[▓▓▓▓▓░░░░░░░] LIVE';
-          if (msgEl) msgEl.textContent = label || 'FETCHING VIDEO STREAM FROM MEDIA ENGINE...';
+      if (dlBarEl) {
+        if (typeof pct === 'number' && pct >= 0 && pct <= 100) {
+          dlBarEl.classList.remove('indeterminate');
+          dlBarEl.style.width = `${Math.max(4, Math.round(pct))}%`;
         } else {
-          tickerEl.classList.remove('active');
+          dlBarEl.classList.add('indeterminate');
+          dlBarEl.style.width = '';
         }
       }
+    }
+
+    function setDownloadBusy(busy, initialLabel) {
+      state.downloading = busy;
+      if (state.timerHandle) {
+        clearInterval(state.timerHandle);
+        state.timerHandle = null;
+      }
+
+      if (busy) {
+        state.dlStartTs = Date.now();
+        state.dlBytes = 0;
+        if (downloadPrimaryBtn) downloadPrimaryBtn.disabled = true;
+        if (dlLoaderBox) dlLoaderBox.classList.add('active');
+        if (dlTimerEl) dlTimerEl.textContent = '00:00';
+        updateDownloadLoader(
+          'connecting',
+          initialLabel || 'CONNECTING TO MEDIA SERVER...',
+          'Waking server & extracting YouTube stream — keep this tab open.'
+        );
+        state.timerHandle = setInterval(() => {
+          const elapsed = Math.floor((Date.now() - state.dlStartTs) / 1000);
+          if (dlTimerEl) dlTimerEl.textContent = formatDuration(elapsed);
+          if (state.dlPhase === 'connecting' && elapsed >= 6 && dlSubText) {
+            dlSubText.textContent = 'Server is extracting video (free tier may take 15–45s)...';
+          }
+        }, 1000);
+      } else {
+        state.abortController = null;
+        if (downloadPrimaryBtn) downloadPrimaryBtn.disabled = false;
+        if (dlLoaderBox) dlLoaderBox.classList.remove('active');
+        updateActionLabels();
+      }
+    }
+
+    async function readResponseWithProgress(resp) {
+      const totalBytes = Number(resp.headers.get('content-length') || 0);
+      if (!resp.body || typeof resp.body.getReader !== 'function') {
+        return await resp.blob();
+      }
+
+      const reader = resp.body.getReader();
+      const chunks = [];
+      let received = 0;
+      let lastUiUpdate = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          chunks.push(value);
+          received += value.byteLength;
+          state.dlBytes = received;
+
+          const now = Date.now();
+          if (now - lastUiUpdate > 140) {
+            lastUiUpdate = now;
+            if (totalBytes > 0) {
+              const pct = Math.min(100, (received / totalBytes) * 100);
+              updateDownloadLoader(
+                'streaming',
+                `DOWNLOADING · ${Math.round(pct)}%`,
+                `${TB.formatBytes(received)} of ${TB.formatBytes(totalBytes)} received`,
+                pct
+              );
+            } else {
+              updateDownloadLoader(
+                'streaming',
+                `DOWNLOADING · ${TB.formatBytes(received)}`,
+                `Streaming video from media engine (${TB.formatBytes(received)} received)...`
+              );
+            }
+          }
+        }
+      }
+
+      const mime = resp.headers.get('content-type') || 'application/octet-stream';
+      return new Blob(chunks, { type: mime });
     }
 
     async function handlePrimaryDownload() {
@@ -478,11 +566,13 @@
       if (state.backendOnline && state.ytDlpAvailable) {
         const base = getApiBase();
         const dlUrl = `${base}/api/yt/download?v=${encodeURIComponent(state.videoId)}&format=${encodeURIComponent(fmt.id)}&filename=${encodeURIComponent(safeName)}`;
+        const controller = new AbortController();
+        state.abortController = controller;
 
-        setDownloadBusy(true, `Downloading ${fmt.label.split('·')[1].trim()}...`);
+        setDownloadBusy(true, `Preparing ${fmt.label.split('·')[1].trim()}...`);
 
         try {
-          const resp = await fetch(dlUrl);
+          const resp = await fetch(dlUrl, { signal: controller.signal });
           const ctype = (resp.headers.get('content-type') || '').toLowerCase();
 
           if (!resp.ok || ctype.includes('application/json')) {
@@ -497,7 +587,9 @@
             return;
           }
 
-          const blob = await resp.blob();
+          updateDownloadLoader('streaming', 'STREAM CONNECTED · RECEIVING...', 'Downloading video bytes from server...');
+          const blob = await readResponseWithProgress(resp);
+
           if (!blob || blob.size === 0) {
             TB.toast('Server returned a 0-byte file — YouTube may have blocked this download. Try another video.', 'err', 5500);
             return;
@@ -530,6 +622,10 @@
           TB.recordTelemetry({ assetsInspected: 1 });
           TB.toast(`Downloaded ${finalFilename} (${TB.formatBytes(blob.size)})`, 'ok', 4000);
         } catch (err) {
+          if (err && err.name === 'AbortError') {
+            TB.toast('Download cancelled.', 'default');
+            return;
+          }
           TB.toast(
             'Could not reach the media server (it may be waking up or blocked). Please try again in a few seconds.',
             'err',
@@ -560,6 +656,14 @@
         cliSection.open = true;
         cliSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
+    }
+
+    if (dlCancelBtn) {
+      dlCancelBtn.addEventListener('click', () => {
+        if (state.abortController) {
+          state.abortController.abort();
+        }
+      });
     }
 
     async function handleDownloadThumbnail() {

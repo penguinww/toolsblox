@@ -1890,3 +1890,104 @@ code, pre, kbd, .mono {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   Tactile Swiss Loading Spinner & Live Download Status Box
+   ========================================================================== */
+.tb-spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent-vermilion);
+  border-radius: 50%;
+  animation: tb-spin 650ms linear infinite;
+  flex-shrink: 0;
+}
+
+.tb-spinner-light {
+  border-color: rgba(255, 255, 255, 0.32);
+  border-top-color: #FFFFFF;
+}
+
+@keyframes tb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.dl-loader-box {
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  background-color: var(--bg-recessed);
+  border: 1px solid var(--border-hairline);
+  border-left: 3px solid var(--accent-vermilion);
+  border-radius: var(--radius-xs);
+}
+
+.dl-loader-box.active {
+  display: flex;
+}
+
+.dl-loader-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dl-loader-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.dl-loader-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+  color: var(--ink-secondary);
+}
+
+.dl-loader-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  background-color: var(--border-hairline);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.dl-loader-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  width: 0%;
+  background-color: var(--accent-vermilion);
+  transition: width 160ms linear;
+}
+
+.dl-loader-fill.indeterminate {
+  width: 34%;
+  animation: tb-slide 1.25s ease-in-out infinite;
+}
+
+@keyframes tb-slide {
+  0% {
+    left: -34%;
+  }
+  100% {
+    left: 100%;
+  }
+}
+
