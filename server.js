@@ -1,11 +1,16 @@
 #!/usr/bin/env node
 /**
- * ToolsBlox Zero-Dependency Server & Media Engine
+ * ToolsBlox Zero-Dependency Server & Media Engine (v2.5)
  * - Serves static HTML/CSS/JS files cleanly
- * - /api/health                 -> reports media engine, yt-dlp & ffmpeg readiness
+ * - /api/health                 -> reports server version, yt-dlp version, ffmpeg & config flags
+ * - /api/yt/debug               -> live diagnostic endpoint for troubleshooting Render deployments
  * - /api/yt/info                -> extracts live YouTube metadata (yt-dlp + oEmbed fallback)
- * - /api/yt/download            -> first-chunk-buffered streaming via yt-dlp with multi-client fallback
+ * - /api/yt/download            -> first-chunk-buffered streaming via yt-dlp with modern client cascade
  * - /api/roblox/*               -> CORS-safe proxy for public RoProxy endpoints
+ *
+ * Optional Environment Variables (configure in Render Dashboard -> Environment):
+ * - YT_DLP_PROXY        : Optional HTTP/SOCKS5 proxy URL for yt-dlp (e.g. residential proxy)
+ * - YOUTUBE_COOKIES_B64 : Optional base64-encoded Netscape cookies.txt to bypass cloud IP bot checks
  */
 
 const http = require('http');
@@ -14,6 +19,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 
+const SERVER_VERSION = '2.5.0';
 const PORT = Number(process.env.PORT || 8787);
 const ROOT = __dirname;
 
@@ -31,13 +37,21 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon'
 };
 
-// Ordered cookieless player clients: mobile & TV clients frequently skip the web JS challenge
-// that triggers bot checks on datacenter IPs, falling back to web last.
-const PLAYER_CLIENTS = ['android', 'ios', 'tv_embedded', 'web'];
-const RETRIES_PER_CLIENT = 1; // 1 initial try + 1 retry = 2 attempts per client
-const RETRY_DELAY_MS = 700;
-const FIRST_CHUNK_TIMEOUT_MS = 18000;
-const OVERALL_DOWNLOAD_BUDGET_MS = 55000;
+// Ordered cookieless player client groups optimized for Render's 0.1 vCPU budget:
+// 1. default (lets modern yt-dlp use tv_samsung/tv/web_embedded + Node JS runtime)
+// 2. android,ios (mobile Innertube clients that skip web JS challenges)
+// 3. tv,tv_embedded,web_embedded (smart TV / embed fallbacks)
+// 4. android_vr,mweb,web (VR + mobile web final fallback)
+const CLIENT_GROUPS = [
+  { name: 'default', extractorArgs: null },
+  { name: 'android,ios', extractorArgs: 'youtube:player_client=android,ios' },
+  { name: 'tv,web_embedded', extractorArgs: 'youtube:player_client=tv,tv_embedded,web_embedded' },
+  { name: 'android_vr,mweb,web', extractorArgs: 'youtube:player_client=android_vr,mweb,web' }
+];
+
+const RETRY_DELAY_MS = 600;
+const FIRST_CHUNK_TIMEOUT_MS = 22000;
+const OVERALL_DOWNLOAD_BUDGET_MS = 75000;
 
 function hasCommand(cmd) {
   try {
@@ -48,8 +62,46 @@ function hasCommand(cmd) {
   }
 }
 
-const YT_DLP_READY = hasCommand('yt-dlp');
+function detectYtDlpInfo() {
+  if (!hasCommand('yt-dlp')) {
+    return { ready: false, version: null, supportsJsRuntimes: false };
+  }
+  let version = 'unknown';
+  let supportsJsRuntimes = false;
+  try {
+    version = execFileSync('yt-dlp', ['--version'], { encoding: 'utf8', timeout: 5000 }).trim();
+  } catch {
+    // Keep unknown
+  }
+  try {
+    const help = execFileSync('yt-dlp', ['--help'], { encoding: 'utf8', timeout: 5000 });
+    supportsJsRuntimes = help.includes('--js-runtimes');
+  } catch {
+    supportsJsRuntimes = false;
+  }
+  return { ready: true, version, supportsJsRuntimes };
+}
+
+function setupOptionalCookiesFile() {
+  const b64 = (process.env.YOUTUBE_COOKIES_B64 || '').trim();
+  if (!b64) return null;
+  try {
+    const decoded = Buffer.from(b64, 'base64').toString('utf8');
+    if (!decoded.trim()) return null;
+    const cookiePath = path.join(os.tmpdir(), 'toolsblox-yt-cookies.txt');
+    fs.writeFileSync(cookiePath, decoded, { mode: 0o600 });
+    return cookiePath;
+  } catch (err) {
+    console.error('[ToolsBlox] Failed to decode YOUTUBE_COOKIES_B64:', err.message);
+    return null;
+  }
+}
+
+const YT_DLP_INFO = detectYtDlpInfo();
+const YT_DLP_READY = YT_DLP_INFO.ready;
 const FFMPEG_READY = hasCommand('ffmpeg');
+const COOKIES_FILE = setupOptionalCookiesFile();
+const YT_DLP_PROXY = (process.env.YT_DLP_PROXY || '').trim() || null;
 
 function corsHeaders(extra = {}) {
   return Object.assign(
@@ -57,7 +109,7 @@ function corsHeaders(extra = {}) {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type',
-      'Access-Control-Expose-Headers': 'Content-Disposition, X-ToolsBlox-Client, X-ToolsBlox-Format'
+      'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length, X-ToolsBlox-Client, X-ToolsBlox-Format'
     },
     extra
   );
@@ -92,7 +144,7 @@ function classifyYtDlpError(stderr) {
       code: 'YOUTUBE_BLOCKED',
       httpStatus: 502,
       fatal: false,
-      message: 'YouTube blocked this download from the server IP (bot check). Try another video or try again later.'
+      message: 'YouTube blocked this download from the Render server IP (bot check). Try another video or configure YOUTUBE_COOKIES_B64 / YT_DLP_PROXY.'
     };
   }
   return {
@@ -109,12 +161,34 @@ function extractLastErrorLine(stderr) {
     .map((l) => l.trim())
     .filter(Boolean);
   const errLine = [...lines].reverse().find((l) => /error:/i.test(l));
-  return (errLine || lines[lines.length - 1] || 'yt-dlp produced 0 bytes').slice(0, 260);
+  return (errLine || lines[lines.length - 1] || 'yt-dlp produced 0 bytes').slice(0, 280);
+}
+
+function buildBaseYtDlpArgs(extractorArgs) {
+  const args = [
+    '--no-playlist',
+    '--no-part',
+    '--no-warnings',
+    '--force-ipv4',
+    '--socket-timeout', '15',
+    '--retries', '1'
+  ];
+  if (YT_DLP_INFO.supportsJsRuntimes) {
+    args.push('--js-runtimes', 'node');
+  }
+  if (YT_DLP_PROXY) {
+    args.push('--proxy', YT_DLP_PROXY);
+  }
+  if (COOKIES_FILE) {
+    args.push('--cookies', COOKIES_FILE);
+  }
+  if (extractorArgs) {
+    args.push('--extractor-args', extractorArgs);
+  }
+  return args;
 }
 
 function getStreamFormatSpec(format) {
-  // Prefer single-stream muxed formats (progressive MP4 or iOS/Android combined streams)
-  // because yt-dlp cannot mux separate DASH video+audio MP4 tracks directly to non-seekable stdout (-o -).
   if (format === 'mp3-320') {
     if (FFMPEG_READY) {
       return {
@@ -131,9 +205,12 @@ function getStreamFormatSpec(format) {
       transcodeMp3: false
     };
   }
+  // Prefer direct HTTP progressive MP4 streams (avoids ffmpeg non-seekable stdout crash on HLS)
+  // while gracefully falling back to any combined stream if progressive isn't offered.
   if (format === 'mp4-720') {
     return {
-      formatSelector: 'best[height<=720][ext=mp4][vcodec!=none][acodec!=none]/best[height<=720][vcodec!=none][acodec!=none]/best[ext=mp4]/best',
+      formatSelector:
+        'best[height<=720][ext=mp4][vcodec!=none][acodec!=none][protocol^=http]/best[height<=720][ext=mp4][vcodec!=none][acodec!=none]/best[height<=720][vcodec!=none][acodec!=none]/best[ext=mp4]/best',
       ext: 'mp4',
       contentType: 'video/mp4',
       transcodeMp3: false
@@ -141,7 +218,8 @@ function getStreamFormatSpec(format) {
   }
   if (format === 'mp4-4k') {
     return {
-      formatSelector: 'best[height<=2160][ext=mp4][vcodec!=none][acodec!=none]/best[height<=2160][vcodec!=none][acodec!=none]/best[ext=mp4]/best',
+      formatSelector:
+        'best[height<=2160][ext=mp4][vcodec!=none][acodec!=none][protocol^=http]/best[height<=2160][ext=mp4][vcodec!=none][acodec!=none]/best[height<=2160][vcodec!=none][acodec!=none]/best[ext=mp4]/best',
       ext: 'mp4',
       contentType: 'video/mp4',
       transcodeMp3: false
@@ -149,7 +227,8 @@ function getStreamFormatSpec(format) {
   }
   // Default: mp4-1080
   return {
-    formatSelector: 'best[height<=1080][ext=mp4][vcodec!=none][acodec!=none]/best[height<=1080][vcodec!=none][acodec!=none]/best[ext=mp4]/best',
+    formatSelector:
+      'best[height<=1080][ext=mp4][vcodec!=none][acodec!=none][protocol^=http]/best[height<=1080][ext=mp4][vcodec!=none][acodec!=none]/best[height<=1080][vcodec!=none][acodec!=none]/best[ext=mp4]/best',
     ext: 'mp4',
     contentType: 'video/mp4',
     transcodeMp3: false
@@ -169,24 +248,18 @@ function killProcs(procs) {
 }
 
 /**
- * Spawns yt-dlp (and optional ffmpeg for MP3) for a single player_client and waits until
+ * Spawns yt-dlp (and optional ffmpeg for MP3) for a client group and waits until
  * at least one non-empty data chunk is emitted on stdout before resolving.
  * Guarantees we NEVER send HTTP 200 headers for a failed or 0-byte download.
  */
-function attemptStreamWithClient(ytUrl, formatSpec, playerClient, isClientGone) {
+function attemptStreamWithClient(ytUrl, formatSpec, clientGroup, isClientGone) {
   return new Promise((resolve, reject) => {
     if (isClientGone()) {
       return reject({ aborted: true, stderr: 'Client disconnected', exitCode: -1 });
     }
 
     const ytArgs = [
-      '--no-playlist',
-      '--no-part',
-      '--no-warnings',
-      '--force-ipv4',
-      '--socket-timeout', '15',
-      '--retries', '1',
-      '--extractor-args', `youtube:player_client=${playerClient}`,
+      ...buildBaseYtDlpArgs(clientGroup.extractorArgs),
       '-f', formatSpec.formatSelector,
       '-o', '-',
       ytUrl
@@ -231,7 +304,7 @@ function attemptStreamWithClient(ytUrl, formatSpec, playerClient, isClientGone) 
       reject({
         timedOut: true,
         exitCode: -1,
-        stderr: stderr || `Timed out waiting for first byte using client=${playerClient}`
+        stderr: stderr || `Timed out waiting for first byte using client=${clientGroup.name}`
       });
     }, FIRST_CHUNK_TIMEOUT_MS);
 
@@ -249,10 +322,9 @@ function attemptStreamWithClient(ytUrl, formatSpec, playerClient, isClientGone) 
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      // Pause stream immediately so remaining data waits until HTTP 200 headers are flushed
       outputStream.pause();
       outputStream.removeListener('data', onFirstData);
-      resolve({ initialChunks, outputStream, procs, playerClient, getStderr: () => stderr });
+      resolve({ initialChunks, outputStream, procs, playerClient: clientGroup.name, getStderr: () => stderr });
     };
 
     outputStream.on('data', onFirstData);
@@ -264,34 +336,23 @@ function attemptStreamWithClient(ytUrl, formatSpec, playerClient, isClientGone) 
 
     const primaryExitProc = procs[procs.length - 1];
     primaryExitProc.on('close', (code) => {
-      if (!settled) {
-        fail(code);
-      }
+      if (!settled) fail(code);
     });
 
     if (procs.length > 1) {
       ytProc.on('close', (code) => {
-        if (!settled && code !== 0) {
-          fail(code);
-        }
+        if (!settled && code !== 0) fail(code);
       });
     }
   });
 }
 
-/**
- * Fetches SRT captions via yt-dlp into a temp directory and returns the text.
- */
 function fetchSrtCaptions(ytUrl) {
   return new Promise((resolve, reject) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolsblox-srt-'));
     const outTpl = path.join(tmpDir, 'captions.%(ext)s');
     const args = [
-      '--no-playlist',
-      '--no-warnings',
-      '--force-ipv4',
-      '--socket-timeout', '15',
-      '--extractor-args', 'youtube:player_client=android,ios,tv_embedded,web',
+      ...buildBaseYtDlpArgs('youtube:player_client=android,ios,tv,web'),
       '--write-sub',
       '--write-auto-sub',
       '--sub-lang', 'en',
@@ -316,9 +377,7 @@ function fetchSrtCaptions(ytUrl) {
         if (files.length > 0) {
           const content = fs.readFileSync(path.join(tmpDir, files[0]), 'utf8');
           fs.rmSync(tmpDir, { recursive: true, force: true });
-          if (content && content.trim().length > 0) {
-            return resolve(content);
-          }
+          if (content && content.trim().length > 0) return resolve(content);
         }
         fs.rmSync(tmpDir, { recursive: true, force: true });
         reject({ code, stderr: stderr || 'No English SRT captions found for this video.' });
@@ -330,27 +389,53 @@ function fetchSrtCaptions(ytUrl) {
   });
 }
 
+async function handleYtDebug(res, videoId) {
+  if (!YT_DLP_READY) {
+    return sendJson(res, 200, { ok: false, ytDlp: false, serverVersion: SERVER_VERSION });
+  }
+  const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  const result = await new Promise((resolve) => {
+    const args = [...buildBaseYtDlpArgs(null), '--simulate', '--print', '%(format_id)s %(ext)s %(resolution)s', ytUrl];
+    const p = spawn('yt-dlp', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    const t = setTimeout(() => {
+      if (!p.killed) p.kill('SIGTERM');
+    }, 20000);
+    p.stdout.on('data', (d) => (stdout += d.toString()));
+    p.stderr.on('data', (d) => (stderr += d.toString()));
+    p.on('close', (code) => {
+      clearTimeout(t);
+      resolve({ code, stdout: stdout.trim(), stderr: stderr.trim().slice(-1200) });
+    });
+  });
+
+  return sendJson(res, 200, {
+    serverVersion: SERVER_VERSION,
+    node: process.version,
+    ytDlpVersion: YT_DLP_INFO.version,
+    supportsJsRuntimes: YT_DLP_INFO.supportsJsRuntimes,
+    ffmpeg: FFMPEG_READY,
+    hasCookies: Boolean(COOKIES_FILE),
+    hasProxy: Boolean(YT_DLP_PROXY),
+    videoId,
+    probe: result
+  });
+}
+
 async function handleYtInfo(res, targetUrl) {
   if (YT_DLP_READY) {
     const ytData = await new Promise((resolve) => {
       const child = spawn(
         'yt-dlp',
-        [
-          '--dump-single-json',
-          '--no-warnings',
-          '--no-playlist',
-          '--force-ipv4',
-          '--socket-timeout', '12',
-          '--extractor-args', 'youtube:player_client=android,ios,tv_embedded,web',
-          targetUrl
-        ],
+        [...buildBaseYtDlpArgs(null), '--dump-single-json', targetUrl],
         { stdio: ['ignore', 'pipe', 'pipe'] }
       );
       let out = '';
       let err = '';
       const timer = setTimeout(() => {
         if (!child.killed) child.kill('SIGTERM');
-      }, 16000);
+      }, 15000);
 
       child.stdout.on('data', (d) => (out += d.toString()));
       child.stderr.on('data', (d) => (err += d.toString()));
@@ -381,7 +466,6 @@ async function handleYtInfo(res, targetUrl) {
     if (ytData) return sendJson(res, 200, ytData);
   }
 
-  // Fallback to YouTube's public oEmbed endpoint (works even from datacenter IPs)
   try {
     const oe = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(targetUrl)}&format=json`);
     if (!oe.ok) throw new Error(`HTTP ${oe.status}`);
@@ -411,10 +495,20 @@ async function handleApi(req, res, urlObj) {
     return sendJson(res, 200, {
       ok: true,
       service: 'ToolsBlox Media Engine',
+      version: SERVER_VERSION,
       ytDlp: YT_DLP_READY,
+      ytDlpVersion: YT_DLP_INFO.version,
       ffmpeg: FFMPEG_READY,
+      hasCookies: Boolean(COOKIES_FILE),
+      hasProxy: Boolean(YT_DLP_PROXY),
       node: process.version
     });
+  }
+
+  if (pathname === '/api/yt/debug') {
+    const videoId = urlObj.searchParams.get('v') || 'jNQXAC9IVRw';
+    if (!validateVideoId(videoId)) return sendJson(res, 400, { error: 'INVALID_VIDEO_ID' });
+    return handleYtDebug(res, videoId);
   }
 
   if (pathname === '/api/yt/info') {
@@ -436,9 +530,8 @@ async function handleApi(req, res, urlObj) {
 
     const videoId = urlObj.searchParams.get('v') || '';
     const format = urlObj.searchParams.get('format') || 'mp4-1080';
-    const rawName = (urlObj.searchParams.get('filename') || videoId)
-      .replace(/[^a-zA-Z0-9_-]/g, '_')
-      .slice(0, 60) || videoId;
+    const rawName =
+      (urlObj.searchParams.get('filename') || videoId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60) || videoId;
 
     if (!validateVideoId(videoId)) {
       return sendJson(res, 400, {
@@ -450,7 +543,6 @@ async function handleApi(req, res, urlObj) {
 
     const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
 
-    // SRT captions download
     if (format === 'srt-en') {
       try {
         const srtText = await fetchSrtCaptions(ytUrl);
@@ -488,41 +580,39 @@ async function handleApi(req, res, urlObj) {
     let lastError = null;
     let streamHandle = null;
 
-    outer: for (const client of PLAYER_CLIENTS) {
-      clientsTried.push(client);
-      for (let attempt = 1; attempt <= RETRIES_PER_CLIENT + 1; attempt++) {
-        if (clientGone) break outer;
-        if (Date.now() - startedAt > OVERALL_DOWNLOAD_BUDGET_MS) {
-          console.error(`[ToolsBlox /api/yt/download] Overall timeout budget exceeded for ${videoId}`);
-          break outer;
+    for (const group of CLIENT_GROUPS) {
+      if (clientGone) break;
+      if (Date.now() - startedAt > OVERALL_DOWNLOAD_BUDGET_MS) {
+        console.error(`[ToolsBlox /api/yt/download] Overall timeout budget exceeded for ${videoId}`);
+        break;
+      }
+      clientsTried.push(group.name);
+
+      try {
+        streamHandle = await attemptStreamWithClient(ytUrl, formatSpec, group, () => clientGone);
+        break;
+      } catch (err) {
+        lastError = err;
+        if (err && err.aborted) break;
+
+        const errLine = extractLastErrorLine(err && err.stderr);
+        console.error(
+          `[ToolsBlox /api/yt/download] v=${videoId} fmt=${format} client=${group.name} code=${err.exitCode}: ${errLine}`
+        );
+
+        const classified = classifyYtDlpError(err && err.stderr);
+        if (classified.fatal) {
+          return sendJson(res, classified.httpStatus, {
+            ok: false,
+            error: classified.code,
+            message: classified.message,
+            clientsTried,
+            detail: errLine
+          });
         }
 
-        try {
-          streamHandle = await attemptStreamWithClient(ytUrl, formatSpec, client, () => clientGone);
-          break outer;
-        } catch (err) {
-          lastError = err;
-          if (err && err.aborted) break outer;
-
-          const errLine = extractLastErrorLine(err && err.stderr);
-          console.error(
-            `[ToolsBlox /api/yt/download] v=${videoId} fmt=${format} client=${client} attempt=${attempt} code=${err.exitCode}: ${errLine}`
-          );
-
-          const classified = classifyYtDlpError(err && err.stderr);
-          if (classified.fatal) {
-            return sendJson(res, classified.httpStatus, {
-              ok: false,
-              error: classified.code,
-              message: classified.message,
-              clientsTried,
-              detail: errLine
-            });
-          }
-
-          if (attempt <= RETRIES_PER_CLIENT && !clientGone) {
-            await sleep(RETRY_DELAY_MS);
-          }
+        if (!clientGone) {
+          await sleep(RETRY_DELAY_MS);
         }
       }
     }
@@ -547,7 +637,6 @@ async function handleApi(req, res, urlObj) {
       });
     }
 
-    // Data is confirmed flowing! Write 200 headers now, flush buffered initial bytes, and stream.
     const { initialChunks, outputStream, procs, playerClient, getStderr } = streamHandle;
     let bytesSent = 0;
 
@@ -584,9 +673,7 @@ async function handleApi(req, res, urlObj) {
     });
 
     req.on('close', () => {
-      if (!res.writableEnded) {
-        killProcs(procs);
-      }
+      if (!res.writableEnded) killProcs(procs);
     });
 
     outputStream.pipe(res);
@@ -671,6 +758,6 @@ const server = http.createServer((req, res) => {
 
 server.listen(PORT, () => {
   console.log(
-    `ToolsBlox running on http://localhost:${PORT} (yt-dlp: ${YT_DLP_READY ? 'ENABLED' : 'not installed'}, ffmpeg: ${FFMPEG_READY ? 'ENABLED' : 'not installed'})`
+    `ToolsBlox v${SERVER_VERSION} running on http://localhost:${PORT} (yt-dlp: ${YT_DLP_READY ? YT_DLP_INFO.version : 'missing'}, js-runtimes: ${YT_DLP_INFO.supportsJsRuntimes}, ffmpeg: ${FFMPEG_READY}, cookies: ${Boolean(COOKIES_FILE)})`
   );
 });

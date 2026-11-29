@@ -205,24 +205,25 @@
     async function probeBackend() {
       if (engineBadge) {
         engineBadge.className = 'badge';
-        engineBadge.innerHTML = '<span class="tb-spinner" style="width:10px;height:10px;border-width:1.5px;" aria-hidden="true"></span>CHECKING MEDIA ENGINE...';
+        engineBadge.innerHTML = '<span class="tb-spinner" style="width:10px;height:10px;border-width:1.5px;" aria-hidden="true"></span>WAKING MEDIA ENGINE...';
       }
       const candidates = getCandidateBases();
       if (!candidates.length) {
         state.resolvedApiBase = '';
         updateEngineBadge(false, false);
-        return;
+        return false;
       }
 
       for (const base of candidates) {
         const isRemoteCloud = base === DEFAULT_CLOUD_BACKEND && window.location.origin !== DEFAULT_CLOUD_BACKEND;
         try {
-          const info = await probeSingleBase(base, isRemoteCloud ? 8000 : 2500);
+          // Render free tier can take 15-45s to wake from sleep
+          const info = await probeSingleBase(base, isRemoteCloud ? 50000 : 2500);
           state.resolvedApiBase = base;
           state.backendOnline = Boolean(info.ok);
           state.ytDlpAvailable = Boolean(info.ytDlp);
           updateEngineBadge(state.backendOnline, state.ytDlpAvailable);
-          return;
+          return state.backendOnline && state.ytDlpAvailable;
         } catch {
           // Try next candidate
         }
@@ -232,6 +233,7 @@
       state.backendOnline = false;
       state.ytDlpAvailable = false;
       updateEngineBadge(false, false);
+      return false;
     }
 
     function updateEngineBadge(online, hasYtDlp) {
@@ -562,6 +564,15 @@
           .slice(0, 52)
           .replace(/\s+/g, '_') || state.videoId;
 
+      // If Render is still waking up or initial probe hadn't finished, wake it on demand
+      if (!state.backendOnline || !state.ytDlpAvailable) {
+        setDownloadBusy(true, 'Waking Media Server...');
+        const ready = await probeBackend();
+        if (!ready) {
+          setDownloadBusy(false);
+        }
+      }
+
       // Real server-backed gallery video/audio/SRT download
       if (state.backendOnline && state.ytDlpAvailable) {
         const base = getApiBase();
@@ -569,7 +580,11 @@
         const controller = new AbortController();
         state.abortController = controller;
 
-        setDownloadBusy(true, `Preparing ${fmt.label.split('·')[1].trim()}...`);
+        if (!state.downloading) {
+          setDownloadBusy(true, `Preparing ${fmt.label.split('·')[1].trim()}...`);
+        } else {
+          updateDownloadLoader('connecting', `Preparing ${fmt.label.split('·')[1].trim()}...`, 'Server awake — extracting YouTube stream...');
+        }
 
         try {
           const resp = await fetch(dlUrl, { signal: controller.signal });
