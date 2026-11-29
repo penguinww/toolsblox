@@ -1,11 +1,13 @@
 /* ==========================================================================
    ToolsBlox Shared Vercel Serverless Helpers (Zero External Dependencies)
+   Supports: Apify Actor (streamers/youtube-video-downloader), Cobalt, Innertube, Render fallback
    ========================================================================== */
 
 'use strict';
 
-const SERVER_VERSION = '2.6.0';
+const SERVER_VERSION = '2.7.0';
 const DEFAULT_UPSTREAM_ENGINE = 'https://toolsblox.onrender.com';
+const DEFAULT_APIFY_ACTOR = 'streamers~youtube-video-downloader';
 const VERCEL_SAFE_STREAM_BYTES = 3.8 * 1024 * 1024; // Stay safely under Vercel Hobby 4.5MB response cap
 
 function setCors(res) {
@@ -49,6 +51,203 @@ function getUpstreamBase() {
   return envUrl ? envUrl.replace(/\/$/, '') : '';
 }
 
+function getApifyConfig() {
+  const token = (process.env.APIFY_API_TOKEN || '').trim();
+  const actor = (process.env.APIFY_ACTOR_ID || DEFAULT_APIFY_ACTOR).trim().replace('/', '~');
+  return { token, actor, enabled: Boolean(token) };
+}
+
+function appendAttachmentParam(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.hostname === 'api.apify.com' && u.pathname.includes('/key-value-stores/')) {
+      u.searchParams.set('attachment', 'true');
+    }
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+function buildApifyInput(videoId, format) {
+  const url = `https://www.youtube.com/watch?v=${videoId}`;
+  const input = {
+    videos: [{ url }],
+    storeInKVStore: true,
+    preferredQuality: '1080p',
+    preferredFormat: 'mp4',
+    filenameTemplateParts: ['title'],
+    transcriptionAndSubtitle: 'NONE'
+  };
+
+  if (format === 'mp4-720') {
+    input.preferredQuality = '720p';
+    input.preferredFormat = 'mp4';
+  } else if (format === 'mp4-4k') {
+    input.preferredQuality = '2160p';
+    input.preferredFormat = 'mp4';
+  } else if (format === 'mp3-320') {
+    input.preferredQuality = '720p';
+    input.preferredFormat = 'mp3';
+  } else if (format === 'srt-en') {
+    input.preferredQuality = '360p';
+    input.preferredFormat = 'mp4';
+    input.transcriptionAndSubtitle = 'ALWAYS_SUBTITLES';
+  }
+
+  return input;
+}
+
+/**
+ * Starts an Apify streamers/youtube-video-downloader run and waits up to waitSec seconds.
+ */
+async function startApifyRun(videoId, format, waitSec = 25) {
+  const { token, actor, enabled } = getApifyConfig();
+  if (!enabled) return null;
+
+  const input = buildApifyInput(videoId, format);
+  const endpoint = `https://api.apify.com/v2/acts/${encodeURIComponent(actor)}/runs?waitForFinish=${waitSec}`;
+
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json'
+    },
+    signal: AbortSignal.timeout((waitSec + 10) * 1000),
+    body: JSON.stringify(input)
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`Apify start HTTP ${resp.status}: ${errText.slice(0, 180)}`);
+  }
+
+  const json = await resp.json();
+  return json && json.data ? json.data : json;
+}
+
+/**
+ * Fetches current state of an existing Apify run (optionally waiting up to waitSec).
+ */
+async function getApifyRun(runId, waitSec = 0) {
+  const { token, enabled } = getApifyConfig();
+  if (!enabled) throw new Error('APIFY_API_TOKEN is not configured');
+
+  const qs = waitSec > 0 ? `?waitForFinish=${waitSec}` : '';
+  const resp = await fetch(`https://api.apify.com/v2/actor-runs/${encodeURIComponent(runId)}${qs}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout((waitSec + 10) * 1000)
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`Apify run status HTTP ${resp.status}: ${errText.slice(0, 180)}`);
+  }
+  const json = await resp.json();
+  return json && json.data ? json.data : json;
+}
+
+function findMediaUrlInObject(obj, preferSubtitle) {
+  if (!obj || typeof obj !== 'object') return null;
+
+  if (preferSubtitle) {
+    for (const k of ['subtitlesUrl', 'subtitleUrl', 'srtUrl', 'transcriptUrl', 'subtitles']) {
+      const val = obj[k];
+      if (typeof val === 'string' && /^https?:\/\//i.test(val)) return val;
+    }
+  }
+
+  // Known direct download field names across Apify YouTube downloader actors
+  for (const k of ['downloadUrl', 'download_url', 'videoUrl', 'fileUrl', 'kvStoreUrl', 'outputUrl', 'mediaUrl']) {
+    const val = obj[k];
+    if (typeof val === 'string' && /^https?:\/\//i.test(val)) return val;
+  }
+
+  // Any value pointing to Apify Key-Value Store records
+  for (const val of Object.values(obj)) {
+    if (typeof val === 'string' && /api\.apify\.com\/v2\/key-value-stores\/.+\/records\//i.test(val)) {
+      return val;
+    }
+    if (val && typeof val === 'object') {
+      const nested = findMediaUrlInObject(val, preferSubtitle);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+/**
+ * Given a SUCCEEDED Apify run object, extracts the direct download URL from its dataset
+ * or falls back to inspecting the run's default Key-Value Store keys.
+ */
+async function resolveApifyRunDownload(run, format) {
+  const { token } = getApifyConfig();
+  const preferSubtitle = format === 'srt-en';
+
+  // 1. Check default dataset items
+  if (run.defaultDatasetId) {
+    const dsResp = await fetch(
+      `https://api.apify.com/v2/datasets/${encodeURIComponent(run.defaultDatasetId)}/items?clean=true&limit=5`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(10000)
+      }
+    );
+    if (dsResp.ok) {
+      const items = await dsResp.json();
+      if (Array.isArray(items) && items.length > 0) {
+        const first = items[0];
+        if (first && first.error && !findMediaUrlInObject(first, preferSubtitle)) {
+          throw new Error(String(first.error));
+        }
+        const foundUrl = findMediaUrlInObject(first, preferSubtitle);
+        if (foundUrl) {
+          return {
+            downloadUrl: appendAttachmentParam(foundUrl),
+            ext: format === 'mp3-320' ? 'mp3' : format === 'srt-en' ? 'srt' : 'mp4',
+            source: 'apify'
+          };
+        }
+      }
+    }
+  }
+
+  // 2. Fallback: inspect run's default Key-Value Store keys directly
+  if (run.defaultKeyValueStoreId) {
+    const kvResp = await fetch(
+      `https://api.apify.com/v2/key-value-stores/${encodeURIComponent(run.defaultKeyValueStoreId)}/keys?limit=25`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(10000)
+      }
+    );
+    if (kvResp.ok) {
+      const kvJson = await kvResp.json();
+      const keys = (kvJson && kvJson.data && kvJson.data.items) || [];
+      const mediaKey = keys.find((k) => {
+        const name = String(k.key || '');
+        if (name === 'INPUT' || name === 'OUTPUT' || name === 'SDK_SESSION_POOL_STATE') return false;
+        if (preferSubtitle) return /\.(srt|vtt|txt)$/i.test(name);
+        return /\.(mp4|mp3|m4a|webm|mkv|mov|avi|ogg|wav)$/i.test(name);
+      }) || keys.find((k) => k.key && k.key !== 'INPUT' && Number(k.size || 0) > 10000);
+
+      if (mediaKey && mediaKey.key) {
+        const recordUrl = `https://api.apify.com/v2/key-value-stores/${encodeURIComponent(run.defaultKeyValueStoreId)}/records/${encodeURIComponent(mediaKey.key)}?attachment=true`;
+        const extMatch = String(mediaKey.key).match(/\.([a-z0-9]+)$/i);
+        return {
+          downloadUrl: recordUrl,
+          ext: extMatch ? extMatch[1].toLowerCase() : format === 'mp3-320' ? 'mp3' : 'mp4',
+          size: Number(mediaKey.size || 0),
+          source: 'apify-kv'
+        };
+      }
+    }
+  }
+
+  throw new Error('Apify run succeeded but no downloadable video file was found in storage.');
+}
+
 function getCookieHeader() {
   const raw = (process.env.YOUTUBE_COOKIE || '').trim();
   if (raw) return raw;
@@ -56,7 +255,6 @@ function getCookieHeader() {
   if (!b64) return '';
   try {
     const text = Buffer.from(b64, 'base64').toString('utf8');
-    // Convert Netscape cookies.txt lines into Cookie header key=value pairs
     const pairs = [];
     for (const line of text.split(/\r?\n/)) {
       const trimmed = line.trim();
@@ -72,9 +270,6 @@ function getCookieHeader() {
   }
 }
 
-/**
- * Layer 1: Optional Cobalt API extraction (self-hosted or managed Cobalt URL via COBALT_API_URL)
- */
 async function extractViaCobalt(videoId, format) {
   const cobaltUrl = (process.env.COBALT_API_URL || '').trim();
   if (!cobaltUrl) return null;
@@ -103,9 +298,7 @@ async function extractViaCobalt(videoId, format) {
     })
   });
 
-  if (!resp.ok) {
-    throw new Error(`Cobalt HTTP ${resp.status}`);
-  }
+  if (!resp.ok) throw new Error(`Cobalt HTTP ${resp.status}`);
   const data = await resp.json();
   if ((data.status === 'tunnel' || data.status === 'redirect') && data.url) {
     return {
@@ -118,9 +311,6 @@ async function extractViaCobalt(videoId, format) {
   throw new Error(`Cobalt status: ${data.status || 'unknown'} (${data.error?.code || 'no url'})`);
 }
 
-/**
- * Layer 2: Direct YouTube Innertube API (works natively on Vercel with optional YOUTUBE_COOKIE / YOUTUBE_COOKIES_B64)
- */
 async function extractViaInnertube(videoId, format) {
   const cookieHeader = getCookieHeader();
   const maxHeight = format === 'mp4-720' ? 720 : format === 'mp4-4k' ? 2160 : 1080;
@@ -175,19 +365,14 @@ async function extractViaInnertube(videoId, format) {
       'Content-Type': 'application/json',
       'User-Agent': c.ua
     };
-    if (cookieHeader && c.name === 'WEB') {
-      headers.Cookie = cookieHeader;
-    }
+    if (cookieHeader && c.name === 'WEB') headers.Cookie = cookieHeader;
 
     try {
       const resp = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
         method: 'POST',
         headers,
         signal: AbortSignal.timeout(8000),
-        body: JSON.stringify({
-          videoId,
-          context: { client: c.ctx }
-        })
+        body: JSON.stringify({ videoId, context: { client: c.ctx } })
       });
       if (!resp.ok) continue;
       const data = await resp.json();
@@ -247,6 +432,10 @@ module.exports = {
   validateVideoId,
   sanitizeFilename,
   getUpstreamBase,
+  getApifyConfig,
+  startApifyRun,
+  getApifyRun,
+  resolveApifyRunDownload,
   getCookieHeader,
   extractViaCobalt,
   extractViaInnertube

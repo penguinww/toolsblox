@@ -1,10 +1,18 @@
 'use strict';
 
-const { SERVER_VERSION, handleOptions, sendJson, getUpstreamBase, getCookieHeader } = require('./_lib/common');
+const {
+  SERVER_VERSION,
+  handleOptions,
+  sendJson,
+  getUpstreamBase,
+  getApifyConfig,
+  getCookieHeader
+} = require('./_lib/common');
 
 module.exports = async function handler(req, res) {
   if (handleOptions(req, res)) return;
 
+  const apify = getApifyConfig();
   const hasCobalt = Boolean((process.env.COBALT_API_URL || '').trim());
   const hasCookies = Boolean(getCookieHeader());
   const upstream = getUpstreamBase();
@@ -14,8 +22,9 @@ module.exports = async function handler(req, res) {
     service: 'ToolsBlox Media Engine (Vercel Serverless)',
     runtime: 'vercel-serverless',
     version: SERVER_VERSION,
-    // Keep ytDlp=true so existing frontend readiness check enables Direct Gallery Download mode
     ytDlp: true,
+    hasApify: apify.enabled,
+    apifyActor: apify.actor,
     hasCobalt,
     hasCookies,
     upstreamFallback: upstream || null,

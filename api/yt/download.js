@@ -8,6 +8,10 @@ const {
   validateVideoId,
   sanitizeFilename,
   getUpstreamBase,
+  getApifyConfig,
+  startApifyRun,
+  getApifyRun,
+  resolveApifyRunDownload,
   extractViaCobalt,
   extractViaInnertube
 } = require('../_lib/common');
@@ -93,6 +97,59 @@ module.exports = async function handler(req, res) {
   }
 
   const errors = [];
+
+  // Layer 0: Apify streamers/youtube-video-downloader (if APIFY_API_TOKEN is set in Vercel env vars)
+  const apify = getApifyConfig();
+  if (apify.enabled) {
+    try {
+      let run = await startApifyRun(videoId, format, 25);
+      let status = String((run && run.status) || '').toUpperCase();
+
+      // For direct browser visits (non-JSON), wait one more window before returning poll status
+      if ((status === 'READY' || status === 'RUNNING') && req.query.mode !== 'json' && run.id) {
+        run = await getApifyRun(run.id, 25);
+        status = String((run && run.status) || '').toUpperCase();
+      }
+
+      if (status === 'SUCCEEDED') {
+        const resolved = await resolveApifyRunDownload(run, format);
+        const filename = `${safeName}.${resolved.ext || 'mp4'}`;
+        if (req.query.mode === 'json') {
+          return sendJson(res, 200, {
+            ok: true,
+            mode: 'redirect',
+            status: 'SUCCEEDED',
+            downloadUrl: resolved.downloadUrl,
+            filename,
+            size: resolved.size || 0,
+            source: resolved.source
+          });
+        }
+        setCors(res);
+        res.setHeader('Location', resolved.downloadUrl);
+        res.setHeader('X-ToolsBlox-Runtime', 'vercel-serverless');
+        res.setHeader('X-ToolsBlox-Client', resolved.source);
+        return res.status(302).end();
+      }
+
+      if ((status === 'READY' || status === 'RUNNING') && run && run.id) {
+        return sendJson(res, 200, {
+          ok: true,
+          mode: 'poll',
+          runId: run.id,
+          status,
+          statusMessage: run.statusMessage || 'Downloading & converting video on Apify cloud...',
+          filename: `${safeName}.${format === 'mp3-320' ? 'mp3' : format === 'srt-en' ? 'srt' : 'mp4'}`,
+          source: 'apify'
+        });
+      }
+
+      throw new Error(`Apify run ${status || 'FAILED'}: ${(run && run.statusMessage) || 'unknown error'}`);
+    } catch (err) {
+      console.error(`[Vercel /api/yt/download] Apify failed v=${videoId}:`, err.message);
+      errors.push(`apify: ${err.message}`);
+    }
+  }
 
   // Layer 1: Cobalt API (if configured via COBALT_API_URL in Vercel Environment Variables)
   if ((process.env.COBALT_API_URL || '').trim() && format !== 'srt-en') {

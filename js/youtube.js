@@ -598,19 +598,73 @@
               payload = null;
             }
 
-            // Vercel serverless redirect handoff for large HD videos (>3.8MB)
-            if (resp.ok && payload && payload.ok && payload.mode === 'redirect' && payload.downloadUrl) {
-              const redirectFilename = payload.filename || `${safeName}.${fmt.ext}`;
-              updateDownloadLoader('streaming', 'OPENING DIRECT STREAM...', `Starting download for ${redirectFilename}...`);
+            // Helper to start direct browser download from CDN/Apify URL
+            function triggerDirectDownload(url, filename) {
+              updateDownloadLoader('streaming', 'STARTING DOWNLOAD...', `Saving ${filename}...`);
               const a = document.createElement('a');
-              a.href = payload.downloadUrl;
-              a.download = redirectFilename;
+              a.href = url;
+              a.download = filename;
               a.rel = 'noopener';
               document.body.appendChild(a);
               a.click();
               a.remove();
               TB.recordTelemetry({ assetsInspected: 1 });
-              TB.toast(`Download started: ${redirectFilename}`, 'ok', 4000);
+              TB.toast(`Download started: ${filename}`, 'ok', 4000);
+            }
+
+            // Immediate redirect handoff (Apify fast finish / Cobalt / large stream)
+            if (resp.ok && payload && payload.ok && payload.mode === 'redirect' && payload.downloadUrl) {
+              triggerDirectDownload(payload.downloadUrl, payload.filename || `${safeName}.${fmt.ext}`);
+              return;
+            }
+
+            // Async cloud processing poll (Apify Actor for longer 1080p/4K videos)
+            if (resp.ok && payload && payload.ok && payload.mode === 'poll' && payload.runId) {
+              const pollRunId = payload.runId;
+              const pollName = payload.filename || `${safeName}.${fmt.ext}`;
+              updateDownloadLoader(
+                'polling',
+                'PROCESSING ON APIFY CLOUD...',
+                payload.statusMessage || 'Downloading & converting video in the cloud...'
+              );
+
+              const pollDeadline = Date.now() + 240000; // up to 4 minutes for 4K renders
+              while (Date.now() < pollDeadline) {
+                await new Promise((resolve, reject) => {
+                  const t = setTimeout(resolve, 3000);
+                  controller.signal.addEventListener(
+                    'abort',
+                    () => {
+                      clearTimeout(t);
+                      reject(new DOMException('Aborted', 'AbortError'));
+                    },
+                    { once: true }
+                  );
+                });
+
+                const statusUrl = `${base}/api/yt/status?runId=${encodeURIComponent(pollRunId)}&format=${encodeURIComponent(fmt.id)}&filename=${encodeURIComponent(safeName)}`;
+                const stResp = await fetch(statusUrl, { signal: controller.signal });
+                const stData = await stResp.json().catch(() => null);
+
+                if (!stResp.ok || !stData || !stData.ok) {
+                  const errMsg = friendlyServerError(stData && stData.error, stData && stData.message);
+                  TB.toast(errMsg, 'err', 5500);
+                  return;
+                }
+
+                if (stData.mode === 'redirect' && stData.downloadUrl) {
+                  triggerDirectDownload(stData.downloadUrl, stData.filename || pollName);
+                  return;
+                }
+
+                updateDownloadLoader(
+                  'polling',
+                  `APIFY CLOUD · ${stData.status || 'RUNNING'}`,
+                  stData.statusMessage || 'Still encoding video — almost ready...'
+                );
+              }
+
+              TB.toast('Cloud download timed out after 4 minutes. Try 720p or a shorter video.', 'err', 5500);
               return;
             }
 
